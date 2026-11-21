@@ -6,10 +6,23 @@
 // contiguous prefix whose export succeeded. complete_through never passes a slot that is in
 // flight, failed or filtered, so missing evidence is never declared complete.
 //
-// A declared close (complete_through == last_emitted, returned by declare()) seals the epoch:
-// Sentinel refuses any later slot in it. The next allocation therefore opens a new epoch,
-// max(epoch + 1, clock in Unix milliseconds). The roll is lazy, at allocation and never at the
-// heartbeat, so a quiet source keeps its epoch.
+// A declared close (complete_through == last_emitted and, since the C2 amendment of
+// 2026-11-15, attempted == last_emitted; returned by declare()) seals the epoch:
+// Sentinel refuses any later slot in it. The next hook entry therefore opens a new epoch,
+// max(epoch + 1, clock in Unix milliseconds). The roll is lazy, at noteAttempt() or allocate()
+// and never at the heartbeat, so a quiet source keeps its epoch.
+//
+// Epoch chain (ADR-0024 amendment, formal/wire-spec.md section 5):
+//   - C1 noteAttempt() is the first call on every hook entry. It rolls a sealed epoch exactly as
+//     allocate() would, then counts the attempt, so a hook entry that fails before allocate() is
+//     still visible as attempted > last_emitted. allocate() never counts.
+//   - C2 the first declaration with complete_through == last_emitted records sealed_at from the
+//     producer clock inside the same critical section, and nothing moves it afterwards.
+//   - C3 a roll sets the new epoch's predecessor_epoch and keeps the closing declaration for
+//     re-send; the re-send is never edited.
+//   - C4 attempted is not persisted. The host-persisted previousEpoch, when given, is the first
+//     epoch's predecessor_epoch; without it the field is absent (unknown, not "first").
+//   - C6 one allocator per source identity at a time; the deployment must prevent two.
 //
 // Epochs and numbers are non-negative Longs, at most 2^63 - 1. Allocation past the maximum is
 // a SequenceException, never a wrap. One lock guards all state, so every method is safe to
@@ -34,11 +47,21 @@ public data class FilteredRange(
     val filterEpoch: Long,
 )
 
-// EpochDeclaration is the final declaration of one Sequence Epoch.
+// EpochDeclaration is the declaration of one Sequence Epoch: its counters and the epoch-chain
+// fields of the wire spec (ADR-0024 amendment, formal/wire-spec.md section 1). attempted is null
+// for a legacy declaration, which a heartbeat sends with none of the four chain fields; it is
+// never zero by default, because absence is unknown and zero is a claim.
 public data class EpochDeclaration(
     val epoch: Long,
     val lastEmitted: Long,
     val completeThrough: Long,
+    // attempted counts the hook entries of the epoch, before slot allocation (>= lastEmitted).
+    val attempted: Long? = null,
+    // sealedAtUnixNanos is the producer instant of the first declaration with
+    // complete_through == last_emitted. It never moves once set.
+    val sealedAtUnixNanos: Long? = null,
+    // predecessorEpoch is the epoch this one followed, when the Probe knows it.
+    val predecessorEpoch: Long? = null,
 )
 
 // SequenceDeclaration is what the heartbeat reports: the current epoch's counters, its filtered
@@ -50,7 +73,14 @@ public data class SequenceDeclaration(
     val completeThrough: Long,
     val filtered: List<FilteredRange>,
     val previous: EpochDeclaration?,
-)
+    val attempted: Long? = null,
+    val sealedAtUnixNanos: Long? = null,
+    val predecessorEpoch: Long? = null,
+) {
+    // currentEpoch is the current epoch's declaration, chain fields included.
+    public fun currentEpoch(): EpochDeclaration =
+        EpochDeclaration(epoch, lastEmitted, completeThrough, attempted, sealedAtUnixNanos, predecessorEpoch)
+}
 
 // SequenceException carries a stable error code shared with every Probe SDK and the
 // sequence_completeness vectors.
@@ -88,6 +118,10 @@ public class SequenceAllocator(
     private var last = 0L
     private var completeThrough = 0L
     private var sealed = false
+    private var attempted = 0L
+    private var sealedAt: Long? = null
+    private var predecessor: Long? = null
+    private var lastClock = Long.MIN_VALUE
     private val states = HashMap<Long, SlotState>()
     private var filtered: List<FilteredRange> = emptyList()
     private var previous: EpochDeclaration? = null
@@ -106,25 +140,46 @@ public class SequenceAllocator(
                 previousEpoch != null -> maxOf(clockMillis(), successor(previousEpoch))
                 else -> clockMillis()
             }
+        predecessor = previousEpoch
     }
 
-    // allocate returns the next slot. After a declared close it first opens a new epoch.
+    // noteAttempt counts one hook entry (C1). Call it first on every hook entry, before any
+    // filtering, serialization or allocate(). After a declared close it opens the next epoch,
+    // exactly as allocate() would. It throws SequenceException only on overflow, like allocate().
+    public fun noteAttempt() {
+        lock.withLock {
+            rollIfSealed()
+            attempted = successor(attempted)
+        }
+    }
+
+    // allocate returns the next slot. After a declared close it first opens a new epoch. It
+    // never counts an attempt.
     public fun allocate(): Slot =
         lock.withLock {
-            if (sealed) {
-                val opened = maxOf(successor(current), clockMillis())
-                previous = EpochDeclaration(current, last, completeThrough)
-                current = opened
-                last = 0L
-                completeThrough = 0L
-                states.clear()
-                filtered = emptyList()
-                sealed = false
-            }
+            rollIfSealed()
             last = successor(last)
+            // A host that skipped noteAttempt() still cannot declare attempted < last_emitted.
+            if (attempted < last) attempted = last
             states[last] = SlotState.IN_FLIGHT
             Slot(current, last)
         }
+
+    // rollIfSealed opens the next epoch after a declared close (C3). The caller holds the lock.
+    private fun rollIfSealed() {
+        if (!sealed) return
+        val opened = maxOf(successor(current), clockMillis())
+        previous = EpochDeclaration(current, last, completeThrough, attempted, sealedAt, predecessor)
+        predecessor = current
+        current = opened
+        last = 0L
+        completeThrough = 0L
+        attempted = 0L
+        sealedAt = null
+        states.clear()
+        filtered = emptyList()
+        sealed = false
+    }
 
     // markExported records that Sentinel accepted the slot's Event (HTTP 2xx, zero rejected).
     // A failed slot the host re-exported may be marked exported.
@@ -174,17 +229,30 @@ public class SequenceAllocator(
     // last_emitted) seals the epoch, so no slot is ever allocated in it afterwards.
     public fun declare(): SequenceDeclaration =
         lock.withLock {
-            if (completeThrough == last) sealed = true
+            // C2 (amended): seal only when attempted == last_emitted, so a heartbeat between
+            // noteAttempt() and allocate() of one hook entry leaves the epoch open.
+            if (completeThrough == last && attempted == last) {
+                if (!sealed) sealedAt = producerNow()
+                sealed = true
+            }
             snapshot()
         }
 
-    private fun snapshot(): SequenceDeclaration = SequenceDeclaration(current, last, completeThrough, filtered, previous)
+    private fun snapshot(): SequenceDeclaration =
+        SequenceDeclaration(current, last, completeThrough, filtered, previous, attempted, sealedAt, predecessor)
 
     // stateOf is null for a slot of another epoch, a number never allocated, or a number at or
     // below complete_through (EXPORTED, already discarded).
     private fun stateOf(slot: Slot): SlotState? {
         if (slot.epoch != current || slot.number < 1 || slot.number > last) return null
         return states[slot.number]
+    }
+
+    // producerNow reads the producer clock for sealed_at (C2, C7). It never steps backwards
+    // within this allocator, so a later sealed_at is never before an earlier reading.
+    private fun producerNow(): Long {
+        lastClock = maxOf(lastClock, nowUnixNanos())
+        return lastClock
     }
 
     private fun clockMillis(): Long {

@@ -315,7 +315,7 @@ class ConformanceVectorsTests {
         vector: Map<String, Any?>,
         bytes: ByteArray,
     ) {
-        val want = vector.getValue("completeness") as Map<String, String>
+        val want = (vector.getValue("completeness") as Map<String, Any?>).mapValues { it.value.toString() }
         val record = onlyLog(bytes)
         assertEquals("sentinel.model.v1.ProducerCompletenessSignal", logString(record, "sentinel.payload.type"))
         assertEquals(want.getValue("source_handle"), logString(record, "sentinel.source_handle"))
@@ -328,6 +328,17 @@ class ConformanceVectorsTests {
         assertEquals(BigInteger(want.getValue("occurrence_ns")), Int128Codec.toBigInt(signal.producerReportedAt.nanoseconds))
         assertEquals(want.getValue("uncertainty_nanoseconds").toLong(), signal.producerReportedAt.uncertaintyNanoseconds)
         assertEquals(activity(want.getValue("activity")), signal.activity)
+        // A key the case omits must be absent from the wire (the legacy encoding).
+        assertEquals(want.containsKey("predecessor_epoch"), signal.hasPredecessorEpoch())
+        want["predecessor_epoch"]?.let { assertEquals(it.toLong(), signal.predecessorEpoch) }
+        assertEquals(want.containsKey("attempted"), signal.hasAttempted())
+        want["attempted"]?.let { assertEquals(it.toLong(), signal.attempted) }
+        assertEquals(want.containsKey("superseded"), signal.hasSuperseded())
+        want["superseded"]?.let { assertEquals(it.toBoolean(), signal.superseded) }
+        assertEquals(want.containsKey("sealed_at_ns"), signal.hasSealedAt())
+        want["sealed_at_ns"]?.let {
+            assertEquals(BigInteger(it), Int128Codec.toBigInt(signal.sealedAt.nanoseconds))
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

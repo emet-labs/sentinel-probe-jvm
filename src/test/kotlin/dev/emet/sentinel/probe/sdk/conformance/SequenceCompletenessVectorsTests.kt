@@ -113,6 +113,14 @@ class SequenceCompletenessVectorsTests {
             val where = "$id step $index ${step["op"]}"
             when (step.getValue("op")) {
                 "allocate" -> allocate(where, step)
+                // A hook entry that fails before allocation: counted (C1), no slot.
+                "attempt" -> allocator.noteAttempt()
+                // The allocate half of a hook entry an earlier "attempt" step already counted.
+                "allocate_pending" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val expect = step.getValue("expect") as Map<String, String>
+                    assertEquals(Slot(expect.getValue("epoch").toLong(), expect.getValue("number").toLong()), allocator.allocate(), where)
+                }
                 "export_ok" -> allocator.markExported(slot(step))
                 "export_fail" -> allocator.markFailed(slot(step))
                 "filter_drop" -> allocator.markFiltered(slot(step), uint(step["filter_epoch"])!!)
@@ -133,12 +141,18 @@ class SequenceCompletenessVectorsTests {
         ) {
             val code = step["expect_error"] as String?
             if (code != null) {
-                assertEquals(code, assertFailsWith<SequenceException>(where) { allocator.allocate() }.code, where)
+                assertEquals(code, assertFailsWith<SequenceException>(where) { hookEntry() }.code, where)
                 return
             }
             @Suppress("UNCHECKED_CAST")
             val expect = step.getValue("expect") as Map<String, String>
-            assertEquals(Slot(expect.getValue("epoch").toLong(), expect.getValue("number").toLong()), allocator.allocate(), where)
+            assertEquals(Slot(expect.getValue("epoch").toLong(), expect.getValue("number").toLong()), hookEntry(), where)
+        }
+
+        // hookEntry is what the span path does: NoteAttempt first (C1), then Allocate.
+        private fun hookEntry(): Slot {
+            allocator.noteAttempt()
+            return allocator.allocate()
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -213,8 +227,43 @@ class SequenceCompletenessVectorsTests {
                 assertEquals(0L, time.uncertaintyNanoseconds, "$where $key uncertainty")
                 assertEquals(BigInteger(want.getValue(key) as String), Int128Codec.toBigInt(time.nanoseconds), "$where $key")
             }
+            assertChain(where, signal, want)
             assertEquals(want.getValue("restates_previous"), restates(signal), "$where restates_previous")
             previousSignal = signal
+        }
+
+        // assertChain checks the four epoch-chain fields (wire spec section 1). A key the vector
+        // omits is not checked; a key with a null value asserts the field is absent.
+        private fun assertChain(
+            where: String,
+            signal: ProducerCompletenessSignal,
+            want: Map<String, Any?>,
+        ) {
+            fun check(
+                key: String,
+                present: Boolean,
+                actual: () -> Any?,
+            ) {
+                if (!want.containsKey(key)) return
+                val expected = want[key]
+                assertEquals(expected != null, present, "$where $key presence")
+                if (expected != null) assertEquals(expected, actual(), "$where $key")
+            }
+            check("attempted", signal.hasAttempted()) { signal.attempted.toString() }
+            check("predecessor_epoch", signal.hasPredecessorEpoch()) { signal.predecessorEpoch.toString() }
+            check("sealed_at_ns", signal.hasSealedAt()) { Int128Codec.toBigInt(signal.sealedAt.nanoseconds).toString() }
+            // superseded: false means absent (or false) on the wire.
+            if (want.containsKey("superseded")) {
+                assertEquals(want["superseded"] == true, signal.hasSuperseded() && signal.superseded, "$where superseded")
+            }
+            if (signal.hasSealedAt()) {
+                assertEquals("unix", signal.sealedAt.clockDomainId, "$where sealed_at clock domain")
+                assertTrue(
+                    Int128Codec.toBigInt(signal.sealedAt.nanoseconds) <= Int128Codec.toBigInt(signal.producerReportedAt.nanoseconds),
+                    "$where sealed_at is not after the row's report",
+                )
+            }
+            if (signal.hasAttempted()) assertTrue(signal.attempted >= signal.lastEmitted, "$where attempted >= last_emitted")
         }
 
         // restates re-encodes the signal with the previous signal's report nanoseconds and

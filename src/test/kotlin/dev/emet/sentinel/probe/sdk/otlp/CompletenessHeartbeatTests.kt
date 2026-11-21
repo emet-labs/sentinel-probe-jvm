@@ -83,6 +83,128 @@ class CompletenessHeartbeatTests {
         assertEquals(10L.toBigInteger(), Int128Codec.toBigInt(signal.activitySince.nanoseconds))
     }
 
+    private fun nanosOf(time: dev.emet.sentinel.model.v1.OccurrenceTime): Long = Int128Codec.toBigInt(time.nanoseconds).toLong()
+
+    private fun hookEntryThenExport(exported: Boolean = true) {
+        sequence.noteAttempt()
+        val slot = sequence.allocate()
+        if (exported) sequence.markExported(slot)
+    }
+
+    @Test
+    fun `a legacy declaration sends none of the four epoch chain fields`() {
+        val signal =
+            CompletenessSignals.build(
+                EpochDeclaration(7L, 3L, 1L),
+                acknowledgedFilterEpoch = 0L,
+                activity = SourceActivityState.SOURCE_ACTIVITY_STATE_ACTIVE,
+                reportedAtUnixNanos = 20L,
+                activitySinceUnixNanos = 10L,
+            )
+        assertFalse(signal.hasAttempted())
+        assertFalse(signal.hasPredecessorEpoch())
+        assertFalse(signal.hasSealedAt())
+        assertFalse(signal.hasSuperseded())
+    }
+
+    @Test
+    fun `a fresh epoch row carries attempted and no predecessor, sealed at or superseded`() {
+        val beat = heartbeat()
+        hookEntryThenExport(exported = false)
+        beat.report()
+        val signal = sent.single()
+        assertTrue(signal.hasAttempted())
+        assertEquals(1L, signal.attempted)
+        assertFalse(signal.hasPredecessorEpoch())
+        assertFalse(signal.hasSealedAt())
+        assertFalse(signal.hasSuperseded())
+    }
+
+    @Test
+    fun `a lost attempt shows attempted above last emitted on the wire`() {
+        val beat = heartbeat()
+        hookEntryThenExport()
+        sequence.noteAttempt() // the hook entry failed before allocate()
+        beat.report()
+        val signal = sent.single()
+        assertEquals(1L, signal.lastEmitted)
+        assertEquals(2L, signal.attempted)
+    }
+
+    @Test
+    fun `allocate close allocate rolls with the predecessor and re-sends the unaccepted sealed epoch superseded`() {
+        val seen = ArrayList<ProducerCompletenessSignal>()
+        var refuse = true
+        val beat =
+            heartbeat(
+                send = {
+                    seen.add(it)
+                    if (refuse) throw OtlpTransportException("HTTP 503")
+                    sent.add(it)
+                },
+            )
+        val first = sequence.epoch()
+        hookEntryThenExport()
+        clock.addAndGet(1_000L)
+        beat.report()
+        val sealed = seen.single()
+        assertTrue(sealed.hasSealedAt())
+        val sealedAt = nanosOf(sealed.sealedAt)
+        assertEquals(nanosOf(sealed.producerReportedAt), sealedAt)
+        refuse = false
+        clock.addAndGet(5_000_000L)
+        hookEntryThenExport(exported = false)
+        beat.report()
+        val (resend, current) = sent.toList()
+        assertEquals(first, resend.sequenceEpoch)
+        assertTrue(resend.hasSuperseded() && resend.superseded)
+        assertEquals(sealedAt, nanosOf(resend.sealedAt))
+        assertEquals(sealed.attempted, resend.attempted)
+        assertEquals(sealed.lastEmitted, resend.lastEmitted)
+        assertTrue(nanosOf(resend.producerReportedAt) >= sealedAt)
+        assertFalse(resend.hasPredecessorEpoch())
+        assertEquals(first, current.predecessorEpoch)
+        assertFalse(current.hasSuperseded())
+        assertFalse(current.hasSealedAt())
+        assertEquals(1L, current.attempted)
+    }
+
+    @Test
+    fun `sealed at is constant across idle re-declarations and not after any later report`() {
+        val beat = heartbeat()
+        hookEntryThenExport()
+        beat.report()
+        val sealedAt = nanosOf(sent.single().sealedAt)
+        repeat(3) {
+            clock.addAndGet(1_000_000_000L)
+            beat.report()
+        }
+        // Restated rows are suppressed from the wire only by Sentinel; the Probe still sends them.
+        for (signal in sent) {
+            assertEquals(sealedAt, nanosOf(signal.sealedAt))
+            assertTrue(sealedAt <= nanosOf(signal.producerReportedAt))
+        }
+    }
+
+    @Test
+    fun `a row is never reported before the instant its epoch was sealed even on another clock`() {
+        val allocatorClock = AtomicLong(startNanos + 10_000_000_000L)
+        val ahead = SequenceAllocator(nowUnixNanos = allocatorClock::get)
+        ahead.noteAttempt()
+        ahead.markExported(ahead.allocate())
+        val beat =
+            CompletenessHeartbeat(
+                sequence = ahead,
+                send = { sent.add(it) },
+                nowUnixNanos = clock::get,
+                intervalMillis = 0L,
+                onError = { errors.add(it) },
+            )
+        beat.report()
+        val signal = sent.single()
+        assertTrue(nanosOf(signal.sealedAt) <= nanosOf(signal.producerReportedAt))
+    }
+
     @Test
     fun `a send that throws is reported and is not accepted`() {
         val refusal = OtlpTransportException("HTTP 409")

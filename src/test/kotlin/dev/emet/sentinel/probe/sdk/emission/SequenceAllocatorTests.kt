@@ -64,7 +64,7 @@ class SequenceAllocatorTests {
     @Test
     fun `a fresh epoch declares zero with no filtered range and no previous epoch`() {
         val declaration = allocator().declaration()
-        assertEquals(SequenceDeclaration(startMillis, 0L, 0L, emptyList(), null), declaration)
+        assertEquals(SequenceDeclaration(startMillis, 0L, 0L, emptyList(), null, attempted = 0L), declaration)
         assertEquals(0L, allocator().highestAllocated())
     }
 
@@ -182,7 +182,7 @@ class SequenceAllocatorTests {
         assertEquals(EpochDeclaration(startMillis, 1L, 1L), sequence.declare().epochDeclaration())
         assertEquals(Slot(startMillis + 1L, 1L), sequence.allocate())
         val rolled = sequence.declaration()
-        assertEquals(EpochDeclaration(startMillis, 1L, 1L), rolled.previous)
+        assertEquals(EpochDeclaration(startMillis, 1L, 1L), rolled.previous?.withoutChain())
         assertEquals(EpochDeclaration(startMillis + 1L, 1L, 0L), rolled.epochDeclaration())
     }
 
@@ -200,7 +200,7 @@ class SequenceAllocatorTests {
         val sequence = allocator()
         assertEquals(EpochDeclaration(startMillis, 0L, 0L), sequence.declare().epochDeclaration())
         assertEquals(Slot(startMillis + 1L, 1L), sequence.allocate())
-        assertEquals(EpochDeclaration(startMillis, 0L, 0L), sequence.declaration().previous)
+        assertEquals(EpochDeclaration(startMillis, 0L, 0L), sequence.declaration().previous?.withoutChain())
     }
 
     @Test
@@ -216,7 +216,7 @@ class SequenceAllocatorTests {
         assertEquals(listOf(FilteredRange(1L, 1L, 2L)), sequence.declaration().filtered)
         sequence.markExported(slot)
         assertEquals(EpochDeclaration(startMillis + 1L, 1L, 0L), sequence.declaration().epochDeclaration())
-        assertEquals(EpochDeclaration(startMillis, 1L, 1L), sequence.declaration().previous)
+        assertEquals(EpochDeclaration(startMillis, 1L, 1L), sequence.declaration().previous?.withoutChain())
     }
 
     @Test
@@ -273,6 +273,201 @@ class SequenceAllocatorTests {
             assertTrue(slot.number <= close, "slot $slot was allocated after epoch ${slot.epoch} closed at $close")
         }
     }
+
+    // --- Epoch chain (ADR-0024 amendment, formal/wire-spec.md section 5) ---
+
+    private fun sealedEpoch(sequence: SequenceAllocator): Slot {
+        sequence.noteAttempt()
+        val slot = sequence.allocate()
+        sequence.markExported(slot)
+        sequence.declare()
+        return slot
+    }
+
+    @Test
+    fun `C1 a hook entry counts before allocation and allocate never counts again`() {
+        val sequence = allocator()
+        sequence.noteAttempt()
+        sequence.allocate()
+        assertEquals(1L, sequence.declaration().attempted)
+        sequence.noteAttempt()
+        sequence.noteAttempt()
+        sequence.allocate()
+        assertEquals(3L, sequence.declaration().attempted)
+        assertEquals(2L, sequence.declaration().lastEmitted)
+    }
+
+    @Test
+    fun `C1 a lost attempt shows attempted above last emitted`() {
+        val sequence = allocator()
+        sequence.noteAttempt()
+        sequence.markExported(sequence.allocate())
+        sequence.noteAttempt() // the hook entry fails before allocate()
+        val declaration = sequence.declaration()
+        assertEquals(2L, declaration.attempted)
+        assertEquals(1L, declaration.lastEmitted)
+    }
+
+    @Test
+    fun `C1 a lost attempt across a seal lands in the next epoch and leaves the sealed one exact`() {
+        val sequence = allocator()
+        sealedEpoch(sequence)
+        sequence.noteAttempt() // sealed: rolls exactly as allocate() would
+        val rolled = sequence.declaration()
+        assertEquals(startMillis + 1L, rolled.epoch)
+        assertEquals(1L, rolled.attempted)
+        assertEquals(0L, rolled.lastEmitted)
+        assertEquals(startMillis, rolled.predecessorEpoch)
+        val closing = rolled.previous!!
+        assertEquals(1L, closing.attempted)
+        assertEquals(closing.lastEmitted, closing.attempted)
+    }
+
+    @Test
+    fun `an allocation the host made without noteAttempt never declares attempted below last emitted`() {
+        val sequence = allocator()
+        sequence.allocate()
+        sequence.allocate()
+        assertEquals(2L, sequence.declaration().attempted)
+    }
+
+    @Test
+    fun `C2 sealed at is the producer clock at the first closing declaration and never moves`() {
+        val sequence = allocator()
+        sequence.noteAttempt()
+        val slot = sequence.allocate()
+        assertNull(sequence.declare().sealedAtUnixNanos)
+        sequence.markExported(slot)
+        setClockMillis(startMillis + 5L)
+        val sealed = sequence.declare().sealedAtUnixNanos
+        assertEquals((startMillis + 5L) * NANOS_PER_MILLI, sealed)
+        setClockMillis(startMillis + 900L)
+        assertEquals(sealed, sequence.declare().sealedAtUnixNanos)
+        assertEquals(sealed, sequence.declaration().sealedAtUnixNanos)
+    }
+
+    // C2 amended 2026-11-15: an epoch seals only when attempted == last_emitted.
+
+    @Test
+    fun `C2 a heartbeat between note attempt and allocate does not seal`() {
+        val sequence = allocator()
+        sequence.noteAttempt()
+        val during = sequence.declare()
+        assertNull(during.sealedAtUnixNanos)
+        assertEquals(Triple(0L, 0L, 1L), Triple(during.lastEmitted, during.completeThrough, during.attempted))
+        assertEquals(Slot(startMillis, 1L), sequence.allocate())
+        assertNull(sequence.declare().sealedAtUnixNanos)
+    }
+
+    @Test
+    fun `C2 the epoch stays open with complete through equal last while attempted is above last`() {
+        val sequence = allocator()
+        sequence.noteAttempt()
+        val first = sequence.allocate()
+        sequence.noteAttempt()
+        sequence.markExported(first)
+        val open = sequence.declare()
+        assertEquals(Triple(1L, 1L, 2L), Triple(open.lastEmitted, open.completeThrough, open.attempted))
+        assertNull(open.sealedAtUnixNanos)
+        val second = sequence.allocate()
+        assertEquals(Slot(startMillis, 2L), second)
+        sequence.markExported(second)
+        val closed = sequence.declare()
+        assertTrue(closed.sealedAtUnixNanos != null)
+        assertEquals(closed.lastEmitted, closed.attempted)
+    }
+
+    @Test
+    fun `C2 a lost attempt keeps the epoch open so a sealed epoch never has attempted above last`() {
+        val sequence = allocator()
+        sequence.noteAttempt()
+        val slot = sequence.allocate()
+        sequence.noteAttempt()
+        sequence.markExported(slot)
+        repeat(3) {
+            val d = sequence.declare()
+            assertNull(d.sealedAtUnixNanos)
+            assertTrue(d.attempted!! > d.lastEmitted)
+        }
+    }
+
+    @Test
+    fun `C2 an idle epoch with no attempts still seals`() {
+        assertEquals(startMillis * NANOS_PER_MILLI, allocator().declare().sealedAtUnixNanos)
+    }
+
+    @Test
+    fun `C2 and C7 sealed at never steps backwards when the clock does`() {
+        val first = allocator()
+        sealedEpoch(first)
+        val sealed = first.declaration().sealedAtUnixNanos!!
+        first.noteAttempt()
+        first.allocate()
+        setClockMillis(startMillis - 10_000L)
+        first.markExported(Slot(first.epoch(), 1L))
+        val second = first.declare()
+        assertTrue(second.sealedAtUnixNanos!! >= sealed)
+    }
+
+    @Test
+    fun `C3 a roll sets the predecessor and keeps the closing declaration unchanged`() {
+        val sequence = allocator()
+        sealedEpoch(sequence)
+        val sealedDeclaration = sequence.declaration().currentEpoch()
+        sequence.noteAttempt()
+        sequence.allocate()
+        setClockMillis(startMillis + 77L)
+        val rolled = sequence.declare()
+        assertEquals(startMillis, rolled.predecessorEpoch)
+        assertNull(rolled.sealedAtUnixNanos)
+        assertEquals(sealedDeclaration, rolled.previous)
+        assertEquals(null, sealedDeclaration.predecessorEpoch)
+        sequence.markExported(Slot(rolled.epoch, 1L))
+        sequence.declare()
+        sequence.noteAttempt()
+        val third = sequence.declaration()
+        assertEquals(startMillis + 1L, third.predecessorEpoch)
+        assertEquals(startMillis + 1L, third.previous!!.epoch)
+        assertEquals(startMillis, third.previous!!.predecessorEpoch)
+        assertTrue(third.previous!!.sealedAtUnixNanos != null)
+    }
+
+    @Test
+    fun `C4 restart sets the predecessor only when a previous epoch was persisted`() {
+        assertEquals(100L, allocator(previousEpoch = 100L).declaration().predecessorEpoch)
+        assertNull(allocator().declaration().predecessorEpoch)
+        assertEquals(100L, allocator(epoch = 200L, previousEpoch = 100L).declaration().predecessorEpoch)
+        assertNull(allocator(epoch = 200L).declaration().predecessorEpoch)
+        // attempted is not persisted: a restarted allocator starts at zero.
+        assertEquals(0L, allocator(previousEpoch = 100L).declaration().attempted)
+    }
+
+    @Test
+    fun `C1 an attempt on an overflowing roll is a SequenceException`() {
+        val rolled = allocator(epoch = Long.MAX_VALUE)
+        rolled.declare()
+        assertEquals(SequenceException.SEQUENCE_OVERFLOW, assertFailsWith<SequenceException> { rolled.noteAttempt() }.code)
+        assertEquals(0L, rolled.declaration().attempted)
+    }
+
+    @Test
+    fun `attempted is never below last emitted under contention`() {
+        val sequence = allocator()
+        val threads =
+            List(4) {
+                thread {
+                    repeat(1_000) {
+                        sequence.noteAttempt()
+                        if (it % 3 != 0) sequence.markExported(sequence.allocate())
+                        val declaration = sequence.declaration()
+                        assertTrue(declaration.attempted!! >= declaration.lastEmitted)
+                    }
+                }
+            }
+        threads.forEach { it.join() }
+    }
+
+    private fun EpochDeclaration.withoutChain(): EpochDeclaration = EpochDeclaration(epoch, lastEmitted, completeThrough)
 
     private fun SequenceDeclaration.epochDeclaration(): EpochDeclaration = EpochDeclaration(epoch, lastEmitted, completeThrough)
 

@@ -38,6 +38,7 @@ class OtlpExportingSpanProcessorTests {
             val stamped = Slot((span as ReadableSpan).getAttribute(epochKey)!!, span.getAttribute(numberKey)!!)
             assertEquals(Slot(sequence.epoch(), 1L), stamped)
             assertEquals(0L, sequence.declaration().completeThrough, "a started span is in flight")
+            assertEquals(1L, sequence.declaration().attempted, "the span hook counted its entry (C1)")
             span.end()
             assertEquals(1L, sequence.declaration().completeThrough)
             val wire =
@@ -96,6 +97,7 @@ class OtlpExportingSpanProcessorTests {
             val reserved = sequence.allocate()
             val span = start(sentinel, slot = reserved)
             assertEquals(1L, sequence.highestAllocated(), "the processor did not allocate")
+            assertEquals(1L, sequence.declaration().attempted, "a host-stamped span is not a second hook entry")
             assertEquals(reserved.number, (span as ReadableSpan).getAttribute(numberKey))
             span.end()
             assertEquals(1L, sequence.declaration().completeThrough)

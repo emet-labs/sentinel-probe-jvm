@@ -192,6 +192,10 @@ public class OtlpExportingSpanProcessor
             val allocator = sequence ?: return
             try {
                 if (parentSpan.getAttribute(SEQUENCE_EPOCH_KEY) != null && parentSpan.getAttribute(SEQUENCE_NUMBER_KEY) != null) return
+                // C1: count the hook entry first, so an entry that fails before allocate() is
+                // still visible as attempted > last_emitted. Limit: a span the host's sampler
+                // drops never reaches this hook, so it is invisible to attempted.
+                allocator.noteAttempt()
                 val slot = allocator.allocate()
                 parentSpan.setAttribute(SEQUENCE_EPOCH_KEY, slot.epoch)
                 parentSpan.setAttribute(SEQUENCE_NUMBER_KEY, slot.number)

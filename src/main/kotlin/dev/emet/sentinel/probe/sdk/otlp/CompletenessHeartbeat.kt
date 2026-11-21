@@ -25,6 +25,7 @@ import dev.emet.sentinel.model.v1.ProducerCompletenessSignal
 import dev.emet.sentinel.model.v1.SourceActivityState
 import dev.emet.sentinel.probe.sdk.emission.EpochDeclaration
 import dev.emet.sentinel.probe.sdk.emission.SequenceAllocator
+import dev.emet.sentinel.probe.sdk.emission.SequenceDeclaration
 import dev.emet.sentinel.probe.sdk.emission.SequenceException
 import dev.emet.sentinel.probe.sdk.emission.systemUnixNanos
 import dev.emet.sentinel.probe.sdk.int128.Int128Codec
@@ -55,17 +56,29 @@ public object CompletenessSignals {
         activity: SourceActivityState,
         reportedAtUnixNanos: Long,
         activitySinceUnixNanos: Long,
-    ): ProducerCompletenessSignal =
-        ProducerCompletenessSignal
-            .newBuilder()
-            .setSequenceEpoch(declaration.epoch)
-            .setLastEmitted(declaration.lastEmitted)
-            .setCompleteThrough(declaration.completeThrough)
-            .setAcknowledgedFilterEpoch(acknowledgedFilterEpoch)
-            .setProducerReportedAt(unixTime(reportedAtUnixNanos))
-            .setActivity(activity)
-            .setActivitySince(unixTime(activitySinceUnixNanos))
-            .build()
+        // superseded marks the re-send of an epoch the Probe has rolled past (wire field 10).
+        superseded: Boolean = false,
+    ): ProducerCompletenessSignal {
+        val builder =
+            ProducerCompletenessSignal
+                .newBuilder()
+                .setSequenceEpoch(declaration.epoch)
+                .setLastEmitted(declaration.lastEmitted)
+                .setCompleteThrough(declaration.completeThrough)
+                .setAcknowledgedFilterEpoch(acknowledgedFilterEpoch)
+                .setProducerReportedAt(unixTime(reportedAtUnixNanos))
+                .setActivity(activity)
+                .setActivitySince(unixTime(activitySinceUnixNanos))
+        // The four epoch-chain fields (ADR-0024 amendment). A declaration without attempted is
+        // legacy: none of them is sent, and Sentinel reads the row as lacking an epoch chain.
+        declaration.attempted?.let { attempted ->
+            builder.setAttempted(attempted)
+            declaration.predecessorEpoch?.let { builder.setPredecessorEpoch(it) }
+            declaration.sealedAtUnixNanos?.let { builder.setSealedAt(unixTime(it)) }
+            if (superseded) builder.setSuperseded(true)
+        }
+        return builder.build()
+    }
 
     private fun unixTime(nanos: Long): OccurrenceTime =
         OccurrenceTime
@@ -206,7 +219,7 @@ public class CompletenessHeartbeat(
         if (stopped) return emptyList()
         val declaration = sequence.declare()
         val ack = filterEpoch() ?: 0L
-        val moment = advanceClock(declaration.epoch, declaration.lastEmitted)
+        val moment = advanceClock(declaration)
         val reports = ArrayList<CompletenessReport>()
         val previous = declaration.previous
         if (previous != null &&
@@ -214,7 +227,7 @@ public class CompletenessHeartbeat(
             lastAccepted != Accepted(previous, ack) &&
             ack >= ackFloor.getOrDefault(previous.epoch, 0L)
         ) {
-            sendOne(previous, ack, moment)?.let { reports.add(it) }
+            sendOne(previous, ack, moment, superseded = true)?.let { reports.add(it) }
         }
         val floor = ackFloor.getOrDefault(declaration.epoch, 0L)
         if (ack < floor) {
@@ -223,8 +236,7 @@ public class CompletenessHeartbeat(
             onError(SequenceException(SequenceException.FILTER_EPOCH_REGRESSED, message))
             return reports
         }
-        val current = EpochDeclaration(declaration.epoch, declaration.lastEmitted, declaration.completeThrough)
-        sendOne(current, ack, moment)?.let { reports.add(it) }
+        sendOne(declaration.currentEpoch(), ack, moment)?.let { reports.add(it) }
         val oldest = previous?.epoch ?: declaration.epoch
         ackFloor.keys.removeIf { it < oldest }
         return reports
@@ -232,12 +244,14 @@ public class CompletenessHeartbeat(
 
     // advanceClock fixes the report instant, never before an earlier report or the activity
     // change, and ends an idle declaration if the source allocated since.
-    private fun advanceClock(
-        epoch: Long,
-        lastEmitted: Long,
-    ): Moment =
-        synchronized(stateLock) {
-            val now = maxOf(nowUnixNanos(), lastReportedAt, activitySince)
+    private fun advanceClock(declaration: SequenceDeclaration): Moment {
+        val epoch = declaration.epoch
+        val lastEmitted = declaration.lastEmitted
+        // C7: no row is reported before an epoch it declares was sealed, even if the allocator's
+        // clock and the heartbeat's differ.
+        val sealedFloor = maxOf(declaration.sealedAtUnixNanos ?: 0L, declaration.previous?.sealedAtUnixNanos ?: 0L)
+        return synchronized(stateLock) {
+            val now = maxOf(nowUnixNanos(), lastReportedAt, activitySince, sealedFloor)
             lastReportedAt = now
             if (activity == SourceActivityState.SOURCE_ACTIVITY_STATE_INTENTIONALLY_IDLE && idleMark != (epoch to lastEmitted)) {
                 activity = SourceActivityState.SOURCE_ACTIVITY_STATE_ACTIVE
@@ -245,6 +259,7 @@ public class CompletenessHeartbeat(
             }
             Moment(now, activity, activitySince)
         }
+    }
 
     // sendOne posts one signal. Null means the heartbeat was stopped and nothing was sent.
     @Suppress("TooGenericExceptionCaught")
@@ -252,9 +267,11 @@ public class CompletenessHeartbeat(
         declaration: EpochDeclaration,
         ack: Long,
         moment: Moment,
+        superseded: Boolean = false,
     ): CompletenessReport? {
         if (stopped) return null
-        val signal = CompletenessSignals.build(declaration, ack, moment.activity, moment.reportedAt, moment.activitySince)
+        val signal =
+            CompletenessSignals.build(declaration, ack, moment.activity, moment.reportedAt, moment.activitySince, superseded)
         ackFloor[declaration.epoch] = maxOf(ackFloor.getOrDefault(declaration.epoch, 0L), ack)
         val accepted =
             try {
