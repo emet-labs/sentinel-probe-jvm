@@ -111,11 +111,18 @@ class ClientTests {
     }
 
     @Test
-    fun `exposes decider and sourceHandle`() {
-        val decider: (DecideRequest) -> DecideResult = { DecideResult.Ok(DecideResponse.newBuilder().build()) }
-        val client = ProbeClient(ProbeClient.Config(sourceHandle = "gateway.tool-calls", sentinelBaseUrl = testBaseUrl), decider)
+    fun `exposes sourceHandle`() {
+        val client = ProbeClient(ProbeClient.Config(sourceHandle = "gateway.tool-calls"))
         assertEquals("gateway.tool-calls", client.sourceHandle())
-        assertEquals(decider, client.decider())
+    }
+
+    @Test
+    fun `without a decider decideFunc returns an error, never a decision`() {
+        val client = ProbeClient(ProbeClient.Config(sourceHandle = "src"))
+        assertTrue(client.setFilter(filterWithEpoch(3L)))
+        val result = client.decideFunc()(DecideRequest.newBuilder().setRequestId("r").build())
+        assertTrue(result is DecideResult.Err, "result = $result")
+        assertEquals("DecideResponse receiver is not configured", result.error.message)
     }
 
     @Test

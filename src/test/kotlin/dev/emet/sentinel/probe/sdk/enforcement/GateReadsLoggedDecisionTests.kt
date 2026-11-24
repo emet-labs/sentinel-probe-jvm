@@ -26,17 +26,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
-// The gate's decision comes from an OTLP log. A live Connect server that would
+// The gate's decision comes from an OTLP log. A server at sentinelBaseUrl that would
 // permit the same request must see no POST to the Decide RPC. A hit fails the test.
-class GateDoesNotCallConnectTests {
+class GateReadsLoggedDecisionTests {
     private val decidePath = "/sentinel.probe.v1.SentinelDecisionService/Decide"
     private val kind = "transfer.initiated"
 
     @Test
-    fun `gate reads the logged DecideResponse and does not call Connect`() {
+    fun `gate reads the logged DecideResponse and does not call the Decide RPC`() {
         val paths = CopyOnWriteArrayList<String>()
-        val connect = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        connect.createContext("/") { exchange ->
+        val spy = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        spy.createContext("/") { exchange ->
             paths.add(exchange.requestURI.path)
             val permit =
                 DecideResponse
@@ -49,7 +49,7 @@ class GateDoesNotCallConnectTests {
             exchange.sendResponseHeaders(200, permit.size.toLong())
             exchange.responseBody.use { it.write(permit) }
         }
-        connect.start()
+        spy.start()
         try {
             OtlpLogReceiver().use { receiver ->
                 val logged =
@@ -73,7 +73,7 @@ class GateDoesNotCallConnectTests {
                     ProbeClient.fromLogReceiver(
                         ProbeClient.Config(
                             sourceHandle = "sagashop-order",
-                            sentinelBaseUrl = "http://127.0.0.1:${connect.address.port}",
+                            sentinelBaseUrl = "http://127.0.0.1:${spy.address.port}",
                         ),
                         receiver,
                     )
@@ -102,12 +102,12 @@ class GateDoesNotCallConnectTests {
                 assertTrue(throughClient is GateOutcome.Deny)
                 assertTrue(throughReceiver is GateOutcome.Deny)
                 if (paths.isNotEmpty()) {
-                    fail("gate called Connect; paths=$paths")
+                    fail("gate dialed sentinelBaseUrl; paths=$paths")
                 }
                 assertTrue(paths.none { it == decidePath })
             }
         } finally {
-            connect.stop(0)
+            spy.stop(0)
         }
     }
 

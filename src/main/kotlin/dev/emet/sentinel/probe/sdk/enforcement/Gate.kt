@@ -101,7 +101,7 @@ public sealed class GateOutcome {
 // without a network or a clock.
 public data class Deps(
     // decide performs the ask. In production this reads a DecideResponse the OTLP log
-    // receiver already decoded. It does not call Connect. Tests pass a stub. A null
+    // receiver already decoded. It does not call the Decide RPC. Tests pass a stub. A null
     // response models a transport that yielded nothing.
     public val decide: (request: DecideRequest) -> DecideResult,
     // nowMonotonicNs reads the host's monotonic clock. Required whenever deadlineNs is set.
@@ -298,24 +298,10 @@ private fun isEnforceable(spec: SpecificationFilter): Boolean =
         spec.evaluationMode == dev.emet.sentinel.model.v1.EvaluationMode.EVALUATION_MODE_ENFORCE &&
         spec.readiness == dev.emet.sentinel.model.v1.Readiness.READINESS_ACTIVE
 
-// CodedError marks a transport error that carries a Connect code (e.g. "unavailable"). The
-// transport's ConnectError implements it; enforcement depends on the interface, not the
-// concrete class, so the enforcement package never imports the client package — mirroring
-// the Go layout where both import the shared connectrpc library rather than each other.
-public interface CodedError {
-    public val code: String
-}
-
-// describeError renders a transport failure for the audit record, distinguishing an interrupted
-// transport from a Connect status so an operator can tell "the host gave up" from "the endpoint
-// said no". Every error class still routes into the fail mode.
+// describeError renders a transport failure for the audit record, distinguishing a timeout or
+// interrupted transport from any other failure so an operator can tell "the host gave up" from
+// "the decision never arrived". Every error class still routes into the fail mode.
 public fun describeError(error: Throwable): String {
-    // A Connect error carries a code; surface it distinctly from a raw transport error. The
-    // concrete ConnectError formats its message as "connect-<code>: <message>", which an audit
-    // record can read directly.
-    if (error is CodedError) {
-        return error.message ?: "connect-${error.code}"
-    }
     val name = error.javaClass.simpleName
     return when {
         name.contains("Timeout", ignoreCase = true) ||

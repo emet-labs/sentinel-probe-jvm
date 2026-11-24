@@ -8,7 +8,7 @@
 // Verdict, EventFilter, and DecideResponse are the payloads Sentinel sends back.
 // An unspecified decision action is an error. The gate reads the decoded
 // DecideResponse from memory, waiting for it up to the request's remaining
-// transport budget. This type does not call Connect.
+// transport budget. This type does not call the Decide RPC.
 package dev.emet.sentinel.probe.sdk.otlp
 
 import com.sun.net.httpserver.HttpExchange
@@ -110,7 +110,7 @@ public class OtlpLogReceiver
 
         // decide returns the DecideResponse decoded for this request id, waiting for it up to the
         // request's remaining transport budget (ADR-0024). It opens no socket and does not call
-        // Connect.
+        // the Decide RPC.
         //
         //   - A refusal decoded for the id (an unspecified action) fails at once; a stored answer
         //     wins at once. Neither arms a wait.

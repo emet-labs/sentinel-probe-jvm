@@ -40,16 +40,16 @@ class OtlpLogReceiverTests {
     private val client: HttpClient = HttpClient.newHttpClient()
 
     @Test
-    fun `gate consumes a logged decision and does not call Connect`() {
-        val connects = AtomicInteger()
-        val connect = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        connect.createContext("/") {
-            connects.incrementAndGet()
+    fun `gate consumes a logged decision and does not call the Decide RPC`() {
+        val hits = AtomicInteger()
+        val spy = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        spy.createContext("/") {
+            hits.incrementAndGet()
             val body = ByteArray(0)
             it.sendResponseHeaders(200, 0)
             it.responseBody.close()
         }
-        connect.start()
+        spy.start()
         try {
             OtlpLogReceiver().use { receiver ->
                 val response =
@@ -62,10 +62,10 @@ class OtlpLogReceiverTests {
                 assertEquals(200, posted.statusCode())
                 val outcome = receiver.enforce(event(), filter(), 10_000L, { 0L }, { FailMode.FAIL_MODE_OPEN }, options())
                 assertIs<GateOutcome.Permit>(outcome)
-                assertEquals(0, connects.get())
+                assertEquals(0, hits.get())
             }
         } finally {
-            connect.stop(0)
+            spy.stop(0)
         }
     }
 

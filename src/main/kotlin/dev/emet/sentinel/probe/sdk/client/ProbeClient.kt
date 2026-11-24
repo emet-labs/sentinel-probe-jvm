@@ -1,5 +1,6 @@
 package dev.emet.sentinel.probe.sdk.client
 
+import dev.emet.sentinel.probe.sdk.enforcement.DecideResult
 import dev.emet.sentinel.probe.sdk.otlp.OtlpLogReceiver
 import dev.emet.sentinel.probe.v1.DecideRequest
 
@@ -10,11 +11,11 @@ import dev.emet.sentinel.probe.v1.DecideRequest
 public class ProbeClient(
     // config carries the Probe's identity and the Sentinel it talks to.
     public val config: Config,
-    // decider returns the DecideResponse the OTLP log receiver decoded for this request.
-    // In tests it is a stub. It is a REQUIRED parameter with no default: a silently-defaulted
-    // transport would hide a missing log until the first enforcement call. Connect is not
-    // a production decider.
-    private val decider: (DecideRequest) -> dev.emet.sentinel.probe.sdk.enforcement.DecideResult,
+    // decider returns the DecideResponse the OTLP log receiver decoded for this request
+    // (fromLogReceiver wires it); in tests it is a stub. Without one the client is
+    // detect-only: it holds Filters, and decideFunc returns an error, so a missing receiver
+    // fails safe through the gate's fail mode at the first enforcement call and never permits.
+    private val decider: ((DecideRequest) -> DecideResult)? = null,
 ) {
     private val store: FilterStore = FilterStore.newFilterStore(config.initialFilter)
 
@@ -23,12 +24,11 @@ public class ProbeClient(
     public data class Config(
         // sourceHandle is the Probe's source_handle, used in DecideRequest.source_handle.
         public val sourceHandle: String,
-        // sentinelBaseUrl is the Sentinel decision endpoint base URL. The SDK never reads it —
-        // the decider passed to the constructor is what carries requests, and it already holds
-        // its own base URL. The field exists for parity with the reference's
-        // ProbeClientConfig.sentinelBaseUrl, which is equally inert there, and so a host can
-        // keep its endpoint configuration in one struct.
-        public val sentinelBaseUrl: String,
+        // sentinelBaseUrl is the OTLP base URL the host passes to its exporter; ProbeClient
+        // never dials it. The field exists for parity with the reference's
+        // ProbeClientConfig.sentinelBaseUrl, and so a host can keep its endpoint configuration
+        // in one struct.
+        public val sentinelBaseUrl: String = "",
         // initialFilter optionally seeds the store before the first push, for example from a
         // local cache.
         public val initialFilter: dev.emet.sentinel.model.v1.EventFilter? = null,
@@ -78,18 +78,18 @@ public class ProbeClient(
         return builder.build()
     }
 
-    // decider exposes the decide adapter so the enforcement gate can call it.
-    public fun decider(): (DecideRequest) -> dev.emet.sentinel.probe.sdk.enforcement.DecideResult = decider
-
     // sourceHandle returns the configured source handle, which the enforcement gate stamps into
     // every DecideRequest.
     public fun sourceHandle(): String = config.sourceHandle
 
     // decideFunc exposes the decide dependency the enforcement gate's Deps.decide expects, so a
-    // host does not have to adapt the decider by hand.
-    public fun decideFunc(): (DecideRequest) -> dev.emet.sentinel.probe.sdk.enforcement.DecideResult = decider
+    // host does not have to adapt the decider by hand. Without a decider it returns an error
+    // for every request, and the gate applies its fail mode.
+    public fun decideFunc(): (DecideRequest) -> DecideResult = decider ?: { DecideResult.Err(IllegalStateException(NO_RECEIVER)) }
 
     public companion object {
+        private const val NO_RECEIVER = "DecideResponse receiver is not configured"
+
         // fromLogReceiver wires the OTLP log receiver as the only decision path and applies
         // EventFilter logs to this client. Decide is not called.
         @JvmStatic

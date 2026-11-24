@@ -6,7 +6,6 @@ import dev.emet.sentinel.model.v1.EventMatch
 import dev.emet.sentinel.model.v1.FailMode
 import dev.emet.sentinel.model.v1.ProducerEvent
 import dev.emet.sentinel.model.v1.SpecificationFilter
-import dev.emet.sentinel.probe.sdk.client.ConnectError
 import dev.emet.sentinel.probe.v1.DecideRequest
 import dev.emet.sentinel.probe.v1.DecideResponse
 import dev.emet.sentinel.probe.v1.DecisionAction
@@ -478,14 +477,6 @@ class GateTests {
         val outcome = gate(makeEvent(testKind), makeFilter(u64(testEpoch), askAndBlockSpec()), i64(10000), deps, testOptions)
         assertTrue(outcome is GateOutcome.FailOpenPermit)
         assertEquals("unspecified-action", outcome.reason)
-    }
-
-    @Test
-    fun `classifies a Connect error distinctly from a transport error`() {
-        val mock = MockDecider(error = ConnectError("unavailable", "endpoint down"))
-        val outcome = gate(makeEvent(testKind), makeFilter(u64(testEpoch), askAndBlockSpec()), i64(10000), makeDeps(mock, 0), testOptions)
-        assertTrue(outcome is GateOutcome.FailOpenPermit)
-        assertTrue(outcome.reason.startsWith("connect-unavailable"), "reason = ${outcome.reason}")
     }
 
     @Test

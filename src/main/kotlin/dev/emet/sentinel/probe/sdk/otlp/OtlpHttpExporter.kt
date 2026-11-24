@@ -1,8 +1,7 @@
 // OtlpHttpExporter posts ended spans and producer completeness to Sentinel.
 //
 // The body is uncompressed OTLP/HTTP protobuf. The source handle is the
-// x-sentinel-source-handle header, not a resource attribute. Connect Decide
-// is not this path.
+// x-sentinel-source-handle header, not a resource attribute.
 package dev.emet.sentinel.probe.sdk.otlp
 
 import dev.emet.sentinel.model.v1.ProducerCompletenessSignal

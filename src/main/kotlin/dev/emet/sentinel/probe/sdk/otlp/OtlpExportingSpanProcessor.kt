@@ -1,5 +1,5 @@
 // OtlpExportingSpanProcessor posts every ended span to Sentinel through OtlpHttpExporter. The
-// host attaches it to the TracerProvider. The processor does not call Connect.
+// host attaches it to the TracerProvider. The processor does not call the Decide RPC.
 //
 // The span-end path never throws. onEnd runs inside Span.end(), in host code, so every failure
 // in it (a refusal, an encode error, a full queue, a transport error, a throwing Filter supplier)

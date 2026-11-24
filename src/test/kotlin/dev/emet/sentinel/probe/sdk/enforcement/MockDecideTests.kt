@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 // repeats, or a forced error, while recording every request and the call count.
 //
 // Deliberately not an HTTP server: the gate calls the dependency function directly.
-// The live decision is an OTLP log, and GateDoesNotCallConnectTests fails if that call
+// The live decision is an OTLP log, and GateReadsLoggedDecisionTests fails if that call
 // posts the Decide RPC.
 class MockDecider(
     var response: DecideResponse? = null,
