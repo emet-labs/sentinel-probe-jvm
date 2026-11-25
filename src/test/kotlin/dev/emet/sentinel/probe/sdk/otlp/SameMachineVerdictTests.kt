@@ -150,6 +150,10 @@ class SameMachineVerdictTests {
 
     private fun peripheryBin(): String {
         val bin = System.getProperty("sentinel.periphery.bin")
+        // `just test` sets SENTINEL_REQUIRE_PERIPHERY_BIN=1 so a skipped round trip fails the gate (#478).
+        if (bin.isNullOrBlank() && System.getProperty("sentinel.periphery.required") == "true") {
+            throw AssertionError("SENTINEL_PERIPHERY_BIN is unset but SENTINEL_REQUIRE_PERIPHERY_BIN=1 requires the round trip")
+        }
         Assumptions.assumeTrue(!bin.isNullOrBlank()) { "SENTINEL_PERIPHERY_BIN is unset" }
         assertTrue(File(bin).canExecute(), bin)
         return bin

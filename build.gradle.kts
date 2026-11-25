@@ -117,6 +117,12 @@ tasks.test {
     val peripheryBin = System.getenv("SENTINEL_PERIPHERY_BIN")
     if (!peripheryBin.isNullOrBlank()) {
         systemProperty("sentinel.periphery.bin", peripheryBin)
+        // A rebuilt periphery must re-execute the round trip, not report the task UP-TO-DATE.
+        inputs.file(peripheryBin)
+    }
+    // `just test` sets SENTINEL_REQUIRE_PERIPHERY_BIN=1 so a skipped round trip fails the gate (#478).
+    if (System.getenv("SENTINEL_REQUIRE_PERIPHERY_BIN") == "1") {
+        systemProperty("sentinel.periphery.required", "true")
     }
 }
 
