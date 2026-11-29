@@ -207,8 +207,8 @@ class SameMachineVerdictTests {
             val exporter = OtlpHttpExporter(base, service)
             exporter.exportCompleteness(signal(1))
         }
-        val body =
-            """{"observed_at":{"sentinel_clock_id":"sentinel","nanoseconds":1700000000000000000}}"""
+        // Sentinel assigns the publication instant (#457).
+        val body = "{}"
         val response =
             http.send(
                 HttpRequest
