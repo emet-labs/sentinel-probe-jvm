@@ -13,6 +13,7 @@ import dev.emet.sentinel.probe.sdk.emission.ATTRIBUTE_EVENT_ID
 import dev.emet.sentinel.probe.sdk.emission.ATTRIBUTE_SCHEMA_VERSION
 import dev.emet.sentinel.probe.sdk.emission.ATTRIBUTE_SEQUENCE_EPOCH
 import dev.emet.sentinel.probe.sdk.emission.ATTRIBUTE_SEQUENCE_NUMBER
+import dev.emet.sentinel.probe.sdk.emission.SpanExportRefusal
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.SpanContext
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.Test
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OtlpHttpExporterTests {
@@ -90,6 +93,64 @@ class OtlpHttpExporterTests {
             assertTrue(record.body.valueCase == io.opentelemetry.proto.common.v1.AnyValue.ValueCase.BYTES_VALUE)
         } finally {
             server.stop(0)
+        }
+    }
+
+    // exportBoth posts one span and one completeness signal and returns each request's
+    // Authorization header (null when absent) and source handle, in order.
+    private fun exportBoth(bearerToken: String?): List<Pair<String?, String?>> {
+        val seen = ArrayList<Pair<String?, String?>>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.requestBody.readBytes()
+            synchronized(seen) {
+                seen.add(
+                    exchange.requestHeaders.getFirst("Authorization") to
+                        exchange.requestHeaders.getFirst(SOURCE_HANDLE_HEADER),
+                )
+            }
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.close()
+        }
+        server.start()
+        try {
+            val exporter =
+                OtlpHttpExporter(
+                    "http://127.0.0.1:${server.address.port}",
+                    "sagashop-payment",
+                    bearerToken = bearerToken,
+                )
+            exporter.exportSpan(chargeSpan())
+            exporter.exportCompleteness(signal())
+        } finally {
+            server.stop(0)
+        }
+        return synchronized(seen) { seen.toList() }
+    }
+
+    @Test
+    fun `no bearer token sends no authorization header`() {
+        assertEquals(listOf<Pair<String?, String?>>(null to "sagashop-payment", null to "sagashop-payment"), exportBoth(null))
+    }
+
+    @Test
+    fun `a bearer token reaches traces and completeness beside the source handle`() {
+        val sent = "Bearer probe-token" to "sagashop-payment"
+        assertEquals(listOf<Pair<String?, String?>>(sent, sent), exportBoth(" probe-token "))
+        val every = "Bearer a-b.c_d~e+f/g==" to "sagashop-payment"
+        assertEquals(listOf<Pair<String?, String?>>(every, every), exportBoth("a-b.c_d~e+f/g=="))
+    }
+
+    @Test
+    fun `a blank or non-b64token bearer token is refused without echoing it`() {
+        for (token in listOf("", "  ", "two words", "a=b", "===", "tok\r\nx-evil: 1")) {
+            val refusal =
+                assertFailsWith<SpanExportRefusal> {
+                    OtlpHttpExporter("http://127.0.0.1:1", "sagashop-payment", bearerToken = token)
+                }
+            val message = refusal.message ?: ""
+            assertTrue(message.startsWith("bearer token must"), message)
+            if (token.isNotBlank()) assertFalse(message.contains(token.trim()), message)
         }
     }
 

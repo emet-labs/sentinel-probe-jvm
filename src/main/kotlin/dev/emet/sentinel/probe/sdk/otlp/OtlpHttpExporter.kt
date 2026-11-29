@@ -1,7 +1,8 @@
 // OtlpHttpExporter posts ended spans and producer completeness to Sentinel.
 //
 // The body is uncompressed OTLP/HTTP protobuf. The source handle is the
-// x-sentinel-source-handle header, not a resource attribute.
+// x-sentinel-source-handle header, not a resource attribute. With a bearer
+// token, Authorization: Bearer is sent beside it.
 package dev.emet.sentinel.probe.sdk.otlp
 
 import dev.emet.sentinel.model.v1.ProducerCompletenessSignal
@@ -56,6 +57,11 @@ public class OtlpTransportException(
     }
 }
 
+// bearerToken is the client credential this Probe presents as Authorization: Bearer when
+// Sentinel requires API authentication (SENTINEL_API_TOKENS_FILE, #457). Omit it for a loopback
+// Sentinel without a token file. A blank or non-b64token value is refused at construction with
+// SpanExportRefusal. It is sent on traces and completeness alike, so the span processor and the
+// completeness heartbeat both present it.
 public class OtlpHttpExporter(
     baseUrl: String,
     private val sourceHandle: String,
@@ -64,8 +70,10 @@ public class OtlpHttpExporter(
             .newBuilder()
             .connectTimeout(Duration.ofSeconds(2))
             .build(),
+    bearerToken: String? = null,
 ) {
     private val origin: String = baseUrl.trimEnd('/')
+    private val authorization: String? = bearerAuthorization(bearerToken)
 
     private companion object {
         const val MAX_ERROR_BODY_CHARS = 500
@@ -113,7 +121,7 @@ public class OtlpHttpExporter(
         path: String,
         body: ByteArray,
     ): ByteArray {
-        val request =
+        val builder =
             HttpRequest
                 .newBuilder()
                 .uri(URI.create(origin + path))
@@ -121,7 +129,8 @@ public class OtlpHttpExporter(
                 .header(SOURCE_HANDLE_HEADER, sourceHandle)
                 .timeout(Duration.ofSeconds(5))
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
-                .build()
+        authorization?.let { builder.header("Authorization", it) }
+        val request = builder.build()
         val response =
             try {
                 httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray())
