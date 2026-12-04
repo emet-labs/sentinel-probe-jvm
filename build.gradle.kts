@@ -5,7 +5,7 @@
 // main source set here, so there is no protobuf Gradle plugin and no network fetch at build
 // time beyond the regular dependency resolution.
 //
-// JDK 21 LTS is the floor (the Kotlin 2.4.10 / Java 21 toolchain that ships via devbox).
+// JDK 21 LTS is the floor (the Kotlin 2.4.21 / Java 21 toolchain that ships via devbox).
 //
 // Dependency resolution is locked and verified (#494). Every configuration, including the
 // plugin classpath below, resolves only what gradle.lockfile / buildscript-gradle.lockfile
@@ -30,7 +30,7 @@ buildscript {
 }
 
 plugins {
-    kotlin("jvm") version "2.4.10"
+    kotlin("jvm") version "2.4.21"
     `java-library`
     `maven-publish`
     id("org.jlleitschuh.gradle.ktlint") version "12.3.0"
@@ -89,12 +89,19 @@ publishing {
 }
 
 dependencies {
+    // ktlint-cli 1.7.1 (and 1.8.0, the newest CLI) depends on logback-classic 1.3.x.
+    // No org.jlleitschuh.gradle.ktlint release moves that to logback-core >= 1.5.34.
+    // 1.5.34 is the version that clears all four ktlint-only advisories (#801).
+    constraints {
+        add("ktlint", "ch.qos.logback:logback-core:1.5.34")
+    }
+
     // Matches BSR buf.build/protocolbuffers/java:v33.4 runtime requirements.
     api("com.google.protobuf:protobuf-java:4.33.4")
     // ADR-0002: OTel is an adapter, not the substrate. The Probe-wire addendum exports
     // OTLP/HTTP protobuf. The proto jar is the v1.5.0 messages the ingest decoder uses.
-    api("io.opentelemetry:opentelemetry-sdk:1.47.0")
-    api("io.opentelemetry:opentelemetry-api:1.47.0")
+    api("io.opentelemetry:opentelemetry-sdk:1.68.0")
+    api("io.opentelemetry:opentelemetry-api:1.68.0")
     api("io.opentelemetry.proto:opentelemetry-proto:1.5.0-alpha")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.13.4")
@@ -104,7 +111,7 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     testImplementation(kotlin("test"))
     // a running tracer, so SpanToEvent is tested without exporting anywhere.
-    testImplementation("io.opentelemetry:opentelemetry-sdk-testing:1.47.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-testing:1.68.0")
 }
 
 tasks.test {

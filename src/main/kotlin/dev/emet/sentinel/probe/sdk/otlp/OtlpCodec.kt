@@ -707,6 +707,7 @@ internal object OtlpCodec {
             AttributeType.BOOLEAN_ARRAY -> builder.setArrayValue(arrayOf(AttributeType.BOOLEAN, value as List<Any>))
             AttributeType.LONG_ARRAY -> builder.setArrayValue(arrayOf(AttributeType.LONG, value as List<Any>))
             AttributeType.DOUBLE_ARRAY -> builder.setArrayValue(arrayOf(AttributeType.DOUBLE, value as List<Any>))
+            AttributeType.VALUE -> throw SpanExportRefusal("unsupported attribute type VALUE")
         }
         return builder.build()
     }

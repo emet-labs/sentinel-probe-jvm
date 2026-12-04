@@ -25,9 +25,9 @@
 //
 // # Attribute mapping
 //
-// OTel Java 1.47.0's AttributeType set is STRING, BOOLEAN, LONG, DOUBLE and the four homogeneous
-// array types (STRING_ARRAY, BOOLEAN_ARRAY, LONG_ARRAY, DOUBLE_ARRAY), so five of the seven
-// AttributeValue oneof arms are reachable natively:
+// OTel Java 1.68.0's AttributeType set is STRING, BOOLEAN, LONG, DOUBLE, the four homogeneous
+// array types (STRING_ARRAY, BOOLEAN_ARRAY, LONG_ARRAY, DOUBLE_ARRAY), and VALUE (since 1.59.0).
+// The eight primitive and array types map onto five of the seven AttributeValue oneof arms:
 //
 //   STRING      -> string_value
 //   BOOLEAN     -> bool_value
@@ -35,8 +35,9 @@
 //   DOUBLE      -> double_value
 //   *_ARRAY     -> array_value (homogeneous, recursive)
 //
-// bytes_value and map_value are NOT reachable: OTel Java has no bytes or map attribute type at
-// this version, so there is no branch to write. This is a divergence from the Go/TypeScript
+// VALUE can carry bytes, maps, heterogeneous arrays and empty. This conversion refuses it
+// rather than dropping the attribute or inventing a mapping, so bytes_value and map_value stay
+// unreachable for the types this SDK emits. This is a divergence from the Go/TypeScript
 // references (whose OTel runtimes expose bytes, heterogeneous slice and map), documented here
 // rather than papered over with a fake mapping.
 //
@@ -236,6 +237,7 @@ private fun mapValue(
         AttributeType.BOOLEAN_ARRAY -> arrayValue((value as List<Boolean>).map { mapValue(AttributeType.BOOLEAN, it) })
         AttributeType.LONG_ARRAY -> arrayValue((value as List<Long>).map { mapValue(AttributeType.LONG, it) })
         AttributeType.DOUBLE_ARRAY -> arrayValue((value as List<Double>).map { mapValue(AttributeType.DOUBLE, it) })
+        AttributeType.VALUE -> throw SpanExportRefusal("unsupported attribute type VALUE")
     }
 
 private fun arrayValue(values: List<AttributeValue?>): AttributeValue {
