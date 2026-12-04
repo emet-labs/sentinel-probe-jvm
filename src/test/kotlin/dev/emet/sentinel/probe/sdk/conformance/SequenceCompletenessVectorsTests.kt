@@ -41,10 +41,10 @@ class SequenceCompletenessVectorsTests {
     @Suppress("UNCHECKED_CAST")
     private fun cases(): List<Map<String, Any?>> {
         val manifest = load("manifest-v1.json")
-        assertEquals("1.5.0", manifest["format_version"])
+        assertEquals("1.6.0", manifest["format_version"])
         val entry = (manifest["suites"] as List<Map<String, String>>).single { it["kind"] == "sequence_completeness" }
         val suite = load(entry.getValue("path"))
-        assertEquals("1.3.0", suite["format_version"])
+        assertEquals(SUITE_VERSION, suite["format_version"])
         assertEquals("sequence_completeness", suite["kind"])
         val cases = suite["cases"] as List<Map<String, Any?>>
         assertEquals(cases.size, cases.map { it["id"] }.toSet().size, "case ids are unique")
@@ -59,19 +59,23 @@ class SequenceCompletenessVectorsTests {
     fun `sequence_completeness scenarios drive the allocator and the heartbeat`() {
         val scenarios = cases().filter { it.containsKey("steps") }
         assertTrue(scenarios.isNotEmpty())
+        val executed = mutableListOf<String>()
         for (case in scenarios) {
             val start = case.getValue("start") as Map<String, Any?>
             val scenario = Scenario(case.getValue("id") as String, start)
             for ((index, step) in (case.getValue("steps") as List<Map<String, Any?>>).withIndex()) {
                 scenario.step(index, step)
             }
+            executed.add(case.getValue("id") as String)
         }
+        ConformanceReport.write("sequence_completeness", "scenarios", SUITE_VERSION, executed)
     }
 
     @Test
     fun `sequence_completeness partial-success cases decode rejected_spans`() {
         val responses = cases().filter { it.containsKey("response_hex") }
         assertTrue(responses.isNotEmpty())
+        val executed = mutableListOf<String>()
         for (case in responses) {
             val bytes = HexFormat.of().parseHex(case.getValue("response_hex") as String)
             val id = case.getValue("id") as String
@@ -81,7 +85,9 @@ class SequenceCompletenessVectorsTests {
                 val rejected = (case.getValue("rejected_spans") as String).toLong()
                 assertEquals(rejected, PartialSuccess.rejectedSpans(bytes), id)
             }
+            executed.add(id)
         }
+        ConformanceReport.write("sequence_completeness", "partial-success", SUITE_VERSION, executed)
     }
 
     // Scenario is one allocator and one heartbeat over an injected clock, Filter-epoch reader
@@ -311,5 +317,9 @@ class SequenceCompletenessVectorsTests {
         private companion object {
             const val NANOS_PER_MILLI = 1_000_000L
         }
+    }
+
+    private companion object {
+        const val SUITE_VERSION = "1.3.0"
     }
 }

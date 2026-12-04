@@ -29,11 +29,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-// Executes the shared decision_wait suite (manifest-v1.json, 1.5.0) through the production
+// Executes the shared decision_wait suite (manifest-v1.json, 1.6.0) through the production
 // OtlpLogReceiver and ProbeClient.fromLogReceiver. Only the DecisionTimer is injected: `deliver`
 // POSTs the answer golden to logUrl from inside arm, `expire` calls onExpire, and `close` closes
 // the receiver from inside arm. An adapter case with `asks` asks that many times; only the first
-// may arm. No test reads a wall clock.
+// may arm. Every delivery's HTTP status is 200 when `expected.delivery` is "accepted", 400 when
+// "refused" (an unspecified action), and no step delivers when it is null. No test reads a wall
+// clock.
 class DecisionWaitVectorsTests {
     private val root =
         Path
@@ -53,10 +55,10 @@ class DecisionWaitVectorsTests {
     @Suppress("UNCHECKED_CAST")
     private fun cases(): List<Map<String, Any?>> {
         val manifest = load("manifest-v1.json")
-        assertEquals("1.5.0", manifest["format_version"])
+        assertEquals("1.6.0", manifest["format_version"])
         val entry = (manifest["suites"] as List<Map<String, String>>).single { it["kind"] == "decision_wait" }
         val suite = load(entry.getValue("path"))
-        assertEquals("1.5.0", suite["format_version"])
+        assertEquals(SUITE_VERSION, suite["format_version"])
         assertEquals("decision_wait", suite["kind"])
         val cases = suite["cases"] as List<Map<String, Any?>>
         assertTrue(cases.isNotEmpty())
@@ -67,6 +69,7 @@ class DecisionWaitVectorsTests {
         val receiver: OtlpLogReceiver,
         val decide: (DecideRequest) -> DecideResult,
         val armed: List<Long>,
+        val statuses: List<Int>,
     )
 
     @Suppress("UNCHECKED_CAST")
@@ -74,13 +77,14 @@ class DecisionWaitVectorsTests {
         val answer = Files.readAllBytes(root.resolve(vector["answer"] as String))
         val onWait = vector["on_wait"] as List<String>
         val armed = mutableListOf<Long>()
+        val statuses = mutableListOf<Int>()
         lateinit var receiver: OtlpLogReceiver
         val timer =
             DecisionTimer { budgetNs, onExpire ->
                 armed.add(budgetNs)
                 for (step in onWait) {
                     when (step) {
-                        "deliver" -> deliver(receiver, answer)
+                        "deliver" -> statuses.add(deliver(receiver, answer))
                         "expire" -> onExpire()
                         "close" -> receiver.close()
                         else -> error("unknown on_wait step $step")
@@ -91,23 +95,36 @@ class DecisionWaitVectorsTests {
         receiver = OtlpLogReceiver(decisionTimer = timer)
         for (step in vector["before_ask"] as List<String>) {
             assertEquals("deliver", step)
-            deliver(receiver, answer)
+            statuses.add(deliver(receiver, answer))
         }
         val client = ProbeClient.fromLogReceiver(ProbeClient.Config("fixture-source", receiver.logUrl), receiver)
-        return Harness(receiver, client.decideFunc(), armed)
+        return Harness(receiver, client.decideFunc(), armed, statuses)
     }
 
     private fun deliver(
         receiver: OtlpLogReceiver,
         answer: ByteArray,
-    ) {
+    ): Int {
         val request =
             HttpRequest
                 .newBuilder(URI.create(receiver.logUrl))
                 .header("Content-Type", "application/x-protobuf")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(answer))
                 .build()
-        assertEquals(200, http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode())
+        return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
+    }
+
+    private fun assertDelivery(
+        vector: Map<String, Any?>,
+        statuses: List<Int>,
+    ) {
+        val id = vector["id"] as String
+        when ((vector["expected"] as Map<*, *>)["delivery"] as String?) {
+            null -> assertEquals(emptyList<Int>(), statuses, id)
+            "accepted" -> assertTrue(statuses.isNotEmpty() && statuses.all { it == 200 }, "$id: $statuses")
+            "refused" -> assertTrue(statuses.isNotEmpty() && statuses.all { it == 400 }, "$id: $statuses")
+            else -> error("$id: unknown delivery")
+        }
     }
 
     private fun assertArmed(
@@ -208,6 +225,7 @@ class DecisionWaitVectorsTests {
                 id,
             )
             assertArmed(vector, harness.armed)
+            assertDelivery(vector, harness.statuses)
         }
     }
 
@@ -227,6 +245,7 @@ class DecisionWaitVectorsTests {
                 assertEquals((vector["expected"] as Map<*, *>)["result"], result, vector["id"] as String)
             }
             assertArmed(vector, harness.armed)
+            assertDelivery(vector, harness.statuses)
         }
     }
 
@@ -235,6 +254,7 @@ class DecisionWaitVectorsTests {
         val gateCases = cases().filter { it["via"] == "gate" }
         assertTrue(gateCases.isNotEmpty())
         gateCases.forEach(::runGateCase)
+        ConformanceReport.write("decision_wait", "gate", SUITE_VERSION, gateCases.map { it["id"] as String })
     }
 
     @Test
@@ -242,5 +262,10 @@ class DecisionWaitVectorsTests {
         val adapterCases = cases().filter { it["via"] == "adapter" }
         assertTrue(adapterCases.isNotEmpty())
         adapterCases.forEach(::runAdapterCase)
+        ConformanceReport.write("decision_wait", "adapter", SUITE_VERSION, adapterCases.map { it["id"] as String })
+    }
+
+    private companion object {
+        const val SUITE_VERSION = "1.6.0"
     }
 }

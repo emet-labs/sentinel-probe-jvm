@@ -22,6 +22,7 @@ import dev.emet.sentinel.probe.sdk.int128.Int128Codec
 import dev.emet.sentinel.probe.sdk.internal.specmatch.SpecMatch
 import dev.emet.sentinel.probe.sdk.otlp.InboundLog
 import dev.emet.sentinel.probe.sdk.otlp.OtlpCodec
+import dev.emet.sentinel.probe.sdk.otlp.UnspecifiedDecisionAction
 import dev.emet.sentinel.probe.v1.DecideRequest
 import dev.emet.sentinel.probe.v1.DecideResponse
 import dev.emet.sentinel.probe.v1.DecisionAction
@@ -63,7 +64,7 @@ class ConformanceVectorsTests {
 
     @Test
     fun `manifest suite registry fails closed`() {
-        val manifest = loadVersion("manifest-v1.json", "1.5.0")
+        val manifest = loadVersion("manifest-v1.json", "1.6.0")
         val suites = manifest["suites"] as List<Map<String, String>>
         assertEquals(
             listOf(
@@ -81,7 +82,7 @@ class ConformanceVectorsTests {
 
     @Test
     fun `shared malformed corpus is rejected by category`() {
-        val manifest = loadVersion("manifest-v1.json", "1.5.0")
+        val manifest = loadVersion("manifest-v1.json", "1.6.0")
         val fixtures = manifest["malformed"] as List<Map<String, String>>
         for (fixture in fixtures) {
             assertEquals(
@@ -135,6 +136,7 @@ class ConformanceVectorsTests {
         assertEquals("int128", suite["kind"])
         val cases = suite["cases"] as List<Map<String, String>>
         assertEquals(cases.size, cases.map { it.getValue("id") }.toSet().size)
+        val executed = mutableListOf<String>()
         for (vector in cases) {
             val value = BigInteger(vector.getValue("value"))
             val high = vector.getValue("high").toLong()
@@ -150,7 +152,9 @@ class ConformanceVectorsTests {
                     .setLow(low.toLong())
                     .build()
             assertEquals(value, Int128Codec.toBigInt(words), "${vector["id"]} decode")
+            executed.add(vector.getValue("id"))
         }
+        ConformanceReport.write("int128", "vectors", suite["format_version"] as String, executed)
     }
 
     @Test
@@ -159,6 +163,7 @@ class ConformanceVectorsTests {
         assertEquals("spec_match", suite["kind"])
         val cases = suite["cases"] as List<Map<String, Any?>>
         assertEquals(cases.size, cases.map { it["id"] }.toSet().size)
+        val executed = mutableListOf<String>()
         for (vector in cases) {
             val filter = vector["specification_filter"] as Map<String, Any?>
             val match = filter["event_match"] as Map<String, Any?>?
@@ -174,7 +179,9 @@ class ConformanceVectorsTests {
             val eventMap = vector["producer_event"] as Map<String, Any?>
             val event = ProducerEvent.newBuilder().setKind(eventMap["kind"] as String).build()
             assertEquals(vector["expected"], SpecMatch.selects(builder.build(), event), vector["id"] as String)
+            executed.add(vector["id"] as String)
         }
+        ConformanceReport.write("spec_match", "vectors", suite["format_version"] as String, executed)
     }
 
     @Test
@@ -182,6 +189,7 @@ class ConformanceVectorsTests {
     fun `enforcement scenarios execute the production gate`() {
         val suite = load("enforcement-gate-v1.json")
         val cases = suite["cases"] as List<Map<String, Any?>>
+        val executed = mutableListOf<String>()
         for (vector in cases) {
             val accepted = mutableMapOf<String, FailMode>()
             val fixtureFilter = vector["filter"] as Map<String, Any?>?
@@ -266,16 +274,19 @@ class ConformanceVectorsTests {
             assertEquals(expected["kind"], kind, vector["id"] as String)
             assertEquals((expected["decide_calls"] as Long).toInt(), requests.size)
             assertEquals(reads.size, readIndex)
+            executed.add(vector["id"] as String)
         }
+        ConformanceReport.write("enforcement_gate", "vectors", suite["format_version"] as String, executed)
     }
 
     @Test
     @Suppress("UNCHECKED_CAST")
     fun `otlp_signal vectors decode events and messages`() {
-        val suite = loadVersion("otlp-signal-v1.json", "1.1.0")
+        val suite = loadVersion("otlp-signal-v1.json", "1.6.0")
         assertEquals("otlp_signal", suite["kind"])
         val cases = suite["cases"] as List<Map<String, Any?>>
         assertEquals(cases.size, cases.map { it["id"] }.toSet().size)
+        val executed = mutableListOf<String>()
         for (vector in cases) {
             val bytes = root.resolve(vector.getValue("path") as String).toFile().readBytes()
             when (vector.getValue("signal")) {
@@ -286,7 +297,9 @@ class ConformanceVectorsTests {
                 "decide_response" -> assertDecision(vector, bytes)
                 else -> error(vector["signal"].toString())
             }
+            executed.add(vector["id"] as String)
         }
+        ConformanceReport.write("otlp_signal", "vectors", suite["format_version"] as String, executed)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -369,6 +382,11 @@ class ConformanceVectorsTests {
         bytes: ByteArray,
     ) {
         val want = vector.getValue("decide_response") as Map<String, Any?>
+        if (vector["reject"] == true) {
+            // An unspecified action rejects the whole export (#489).
+            assertFailsWith<UnspecifiedDecisionAction> { OtlpCodec.decodeInbound(bytes) }
+            return
+        }
         val decoded = OtlpCodec.decodeInbound(bytes).single() as InboundLog.DecisionLog
         assertEquals(want.getValue("request_id"), decoded.response.requestId)
         assertEquals(action(want.getValue("action") as String), decoded.response.action)

@@ -131,6 +131,12 @@ tasks.test {
     if (System.getenv("SENTINEL_REQUIRE_PERIPHERY_BIN") == "1") {
         systemProperty("sentinel.periphery.required", "true")
     }
+    // The executed-vector report directory (#489). `just test` passes a fresh directory per run,
+    // so this input changes and the task is never UP-TO-DATE there.
+    val conformanceReports = System.getenv("SENTINEL_CONFORMANCE_REPORT_DIR")
+    if (!conformanceReports.isNullOrBlank()) {
+        systemProperty("sentinel.conformance.reports", conformanceReports)
+    }
 }
 
 ktlint {

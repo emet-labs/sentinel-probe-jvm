@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-// Executes the shared filter_store suite (manifest-v1.json, 1.5.0) through the production
+// Executes the shared filter_store suite (manifest-v1.json, 1.6.0) through the production
 // FilterStore. Epochs are decimal strings parsed as unsigned 64-bit values into a Long, the
 // carrier FilterStore compares with java.lang.Long.compareUnsigned.
 class FilterStoreVectorsTests {
@@ -90,7 +90,7 @@ class FilterStoreVectorsTests {
     @Suppress("UNCHECKED_CAST")
     fun `filter_store vectors replay the production store`() {
         val manifest = load("manifest-v1.json")
-        assertEquals("1.5.0", manifest["format_version"])
+        assertEquals("1.6.0", manifest["format_version"])
         val entry = (manifest["suites"] as List<Map<String, String>>).single { it["kind"] == "filter_store" }
         val suite = load(entry.getValue("path"))
         assertEquals("1.2.0", suite["format_version"])
@@ -98,5 +98,6 @@ class FilterStoreVectorsTests {
         val cases = suite["cases"] as List<Map<String, Any?>>
         assertTrue(cases.isNotEmpty())
         cases.forEach(::runCase)
+        ConformanceReport.write("filter_store", "vectors", suite["format_version"] as String, cases.map { it["id"] as String })
     }
 }
