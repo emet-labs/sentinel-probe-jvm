@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- `OtlpLogReceiver.decide` treats a remaining Transport Budget under 1 ms as elapsed: it arms no
+  `DecisionTimer` and fails at once, as every Probe SDK does (#536). A negative `Long` is still a
+  budget of 2^63 ns or more and waits.
+- `OtlpLogReceiver.close()` is idempotent: a second call does nothing.
+
 ## 0.2.0 - 2026-12-03
 
 Pre-MVP milestone 1.

@@ -29,10 +29,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-// Executes the shared decision_wait suite (manifest-v1.json, 1.4.0) through the production
+// Executes the shared decision_wait suite (manifest-v1.json, 1.5.0) through the production
 // OtlpLogReceiver and ProbeClient.fromLogReceiver. Only the DecisionTimer is injected: `deliver`
-// POSTs the answer golden to logUrl from inside arm, and `expire` calls onExpire. No test reads
-// a wall clock.
+// POSTs the answer golden to logUrl from inside arm, `expire` calls onExpire, and `close` closes
+// the receiver from inside arm. An adapter case with `asks` asks that many times; only the first
+// may arm. No test reads a wall clock.
 class DecisionWaitVectorsTests {
     private val root =
         Path
@@ -52,10 +53,10 @@ class DecisionWaitVectorsTests {
     @Suppress("UNCHECKED_CAST")
     private fun cases(): List<Map<String, Any?>> {
         val manifest = load("manifest-v1.json")
-        assertEquals("1.4.0", manifest["format_version"])
+        assertEquals("1.5.0", manifest["format_version"])
         val entry = (manifest["suites"] as List<Map<String, String>>).single { it["kind"] == "decision_wait" }
         val suite = load(entry.getValue("path"))
-        assertEquals("1.2.0", suite["format_version"])
+        assertEquals("1.5.0", suite["format_version"])
         assertEquals("decision_wait", suite["kind"])
         val cases = suite["cases"] as List<Map<String, Any?>>
         assertTrue(cases.isNotEmpty())
@@ -81,6 +82,7 @@ class DecisionWaitVectorsTests {
                     when (step) {
                         "deliver" -> deliver(receiver, answer)
                         "expire" -> onExpire()
+                        "close" -> receiver.close()
                         else -> error("unknown on_wait step $step")
                     }
                 }
@@ -216,12 +218,14 @@ class DecisionWaitVectorsTests {
             (vector["remaining_transport_budget_ns"] as String?)?.let {
                 request.setRemainingTransportBudgetNanoseconds(java.lang.Long.parseUnsignedLong(it))
             }
-            val result =
-                when (val decided = harness.decide(request.build())) {
-                    is DecideResult.Ok -> decided.response?.let { action(it.action) } ?: "unexpected"
-                    is DecideResult.Err -> "error"
-                }
-            assertEquals((vector["expected"] as Map<*, *>)["result"], result, vector["id"] as String)
+            repeat((vector["asks"] as String? ?: "1").toInt()) {
+                val result =
+                    when (val decided = harness.decide(request.build())) {
+                        is DecideResult.Ok -> decided.response?.let { action(it.action) } ?: "unexpected"
+                        is DecideResult.Err -> "error"
+                    }
+                assertEquals((vector["expected"] as Map<*, *>)["result"], result, vector["id"] as String)
+            }
             assertArmed(vector, harness.armed)
         }
     }

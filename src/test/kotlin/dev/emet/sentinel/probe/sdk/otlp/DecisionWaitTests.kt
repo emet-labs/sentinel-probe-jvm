@@ -86,6 +86,19 @@ class DecisionWaitTests {
     }
 
     @Test
+    fun `a budget under 1 ms has elapsed and arms nothing`() {
+        // #536: a remaining budget under 1 ms counts as elapsed, in every Probe SDK.
+        val timer = ScriptedTimer()
+        timer.onArm = { expire -> expire() }
+        OtlpLogReceiver(decisionTimer = timer).use { receiver ->
+            val result = receiver.decide(request("req-sub-ms", 999_999L))
+            assertIs<DecideResult.Err>(result)
+            assertIs<IllegalStateException>(result.error)
+            assertTrue(timer.armed.isEmpty())
+        }
+    }
+
+    @Test
     fun `expiry fails the ask and a late answer does not change it`() {
         val timer = ScriptedTimer()
         timer.onArm = { expire -> expire() }
@@ -137,6 +150,8 @@ class DecisionWaitTests {
         assertIs<IllegalStateException>(result.error)
         assertIs<DecideResult.Err>(receiver.decide(request("req-after", 40_000_000L)))
         assertEquals(1, timer.armed.size)
+        // A second close is harmless.
+        receiver.close()
     }
 
     @Test
@@ -151,9 +166,9 @@ class DecisionWaitTests {
 
     @Test
     fun `the default timer expires a short budget`() {
-        // The default scheduler path, with a budget of 1 ns so the ask fails at once.
+        // The default scheduler path, with the shortest budget that still arms a wait (1 ms).
         OtlpLogReceiver().use { receiver ->
-            val result = receiver.decide(request("req-default", 1L))
+            val result = receiver.decide(request("req-default", 1_000_000L))
             assertIs<DecideResult.Err>(result)
             assertIs<TimeoutException>(result.error)
         }

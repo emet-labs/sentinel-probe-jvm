@@ -42,6 +42,9 @@ import java.util.zip.ZipException
 private const val DEFAULT_HOST: String = "127.0.0.1"
 private const val GZIP_LIMIT: Int = 8 * 1024 * 1024
 
+// The shortest remaining budget a decision wait arms for; anything less has elapsed (#536).
+private const val MIN_WAIT_NS: Long = 1_000_000L
+
 // DecisionTimer arms the expiry of one decision wait. arm schedules onExpire after budgetNs
 // nanoseconds and returns a handle whose close disarms it. A test supplies its own so a wait runs
 // without a wall clock; it may call onExpire, or deliver a log, from inside arm.
@@ -114,7 +117,10 @@ public class OtlpLogReceiver
         //
         //   - A refusal decoded for the id (an unspecified action) fails at once; a stored answer
         //     wins at once. Neither arms a wait.
-        //   - An absent or zero budget arms no wait and returns a missing-decision error.
+        //   - An absent budget, or one under 1 ms (zero included), has elapsed: it arms no wait
+        //     and returns a missing-decision error (#536). TypeScript and Elixir timers cannot wait
+        //     less, and waiting past the budget is worse than failing early. A negative Long is a
+        //     budget of 2^63 ns or more and still waits.
         //   - Otherwise the waiter is registered under the lock, one timer is armed outside it for
         //     exactly the budget (2^63 ns and above is capped at Long.MAX_VALUE), and decide blocks
         //     until a matching DecideResponse log, a refusal for the id, expiry, or close.
@@ -128,7 +134,9 @@ public class OtlpLogReceiver
                 decisionErrors[requestId]?.let { return DecideResult.Err(it) }
                 decisions[requestId]?.let { return DecideResult.Ok(it) }
                 if (closed) return DecideResult.Err(IllegalStateException("log receiver closed"))
-                if (!request.hasRemainingTransportBudgetNanoseconds() || request.remainingTransportBudgetNanoseconds == 0L) {
+                if (!request.hasRemainingTransportBudgetNanoseconds() ||
+                    request.remainingTransportBudgetNanoseconds in 0L until MIN_WAIT_NS
+                ) {
                     return DecideResult.Err(IllegalStateException("no DecideResponse log for $requestId"))
                 }
                 waiters.getOrPut(requestId) { ArrayList() }.add(waiter)
@@ -182,9 +190,12 @@ public class OtlpLogReceiver
             )
 
         // close stops the server, fails every pending decide, and shuts down the owned scheduler.
+        // A second close does nothing.
         override fun close() {
             val pending: List<CompletableFuture<DecideResponse>>
             synchronized(lock) {
+                // Closing twice is harmless: the second call finds nothing to fail or stop.
+                if (closed) return
                 closed = true
                 pending = waiters.values.flatten()
                 waiters.clear()

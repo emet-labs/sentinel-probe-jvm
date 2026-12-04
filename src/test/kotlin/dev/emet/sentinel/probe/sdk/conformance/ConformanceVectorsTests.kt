@@ -63,7 +63,7 @@ class ConformanceVectorsTests {
 
     @Test
     fun `manifest suite registry fails closed`() {
-        val manifest = loadVersion("manifest-v1.json", "1.4.0")
+        val manifest = loadVersion("manifest-v1.json", "1.5.0")
         val suites = manifest["suites"] as List<Map<String, String>>
         assertEquals(
             listOf(
@@ -81,7 +81,7 @@ class ConformanceVectorsTests {
 
     @Test
     fun `shared malformed corpus is rejected by category`() {
-        val manifest = loadVersion("manifest-v1.json", "1.4.0")
+        val manifest = loadVersion("manifest-v1.json", "1.5.0")
         val fixtures = manifest["malformed"] as List<Map<String, String>>
         for (fixture in fixtures) {
             assertEquals(
