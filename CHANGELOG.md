@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `EpochStateFile.take` and `EpochStateFile.save` keep the sealed Sequence Epoch in a file across
+  a clean restart, so it needs no `rearm-activation` (EME-532).
+
 ### Changed
 
 - `OtlpLogReceiver.decide` treats a remaining Transport Budget under 1 ms as elapsed: it arms no
