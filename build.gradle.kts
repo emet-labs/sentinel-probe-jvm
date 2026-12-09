@@ -62,7 +62,7 @@ java {
     withSourcesJar()
 }
 
-// Maven coordinates dev.emet.sentinel:sentinel-probe-sdk-jvm:<version> (group and version come from
+// Maven coordinates ai.emetlabs.sentinel:sentinel-probe-sdk-jvm:<version> (group and version come from
 // gradle.properties). The public API surfaces protobuf and OpenTelemetry types, so those are `api`
 // dependencies and land in the POM's compile scope. `-PsentinelMavenRepo=<dir>` (or the
 // SENTINEL_MAVEN_REPO environment variable) names the repository `publish` writes to; a SagaShop-style
